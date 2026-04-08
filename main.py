@@ -39,6 +39,16 @@ from calc_flops import calc_flops, throughput
 import warnings
 warnings.filterwarnings('ignore')
 
+
+def filter_mismatched_head_weights(state_dict, model):
+    filtered_state_dict = state_dict.copy()
+    model_state = model.state_dict()
+    for key in ['head.weight', 'head.bias']:
+        if key in filtered_state_dict and key in model_state and filtered_state_dict[key].shape != model_state[key].shape:
+            print(f"Removing pretrained key {key} due to shape mismatch: {filtered_state_dict[key].shape} vs {model_state[key].shape}")
+            del filtered_state_dict[key]
+    return filtered_state_dict
+
 def get_args_parser():
     parser = argparse.ArgumentParser('Dynamic training script', add_help=False)
     parser.add_argument('--arch', type=str)
@@ -187,8 +197,20 @@ def get_args_parser():
     
     parser.add_argument('--throughput', action='store_true')
     parser.add_argument('--lr_scale', type=float, default=0.01)
-    parser.add_argument('--base_rate', type=float, default='0.9')
-    parser.add_argument('--ratio_weight', type=float, default='2.0')
+    parser.add_argument('--base_rate', type=float, default=0.9)
+    parser.add_argument('--ratio_weight', type=float, default=2.0)
+    parser.add_argument('--enable_task_aware_pruning', type=utils.str2bool, default=False)
+    parser.add_argument('--base_keep_ratio', type=float, default=None)
+    parser.add_argument('--min_keep_ratio', type=float, default=0.5)
+    parser.add_argument('--max_keep_ratio', type=float, default=0.9)
+    parser.add_argument('--uncertainty_alpha', type=float, default=0.1)
+    parser.add_argument('--difficulty_source', type=str, default='entropy',
+                        choices=['entropy', 'maxprob', 'difficulty_head'])
+    parser.add_argument('--taskaware_mapping', type=str, default='raw', choices=['raw', 'zscore'])
+    parser.add_argument('--enable_token_aggregation', type=utils.str2bool, default=False)
+    parser.add_argument('--agg_mode', type=str, default='none', choices=['none', 'mean', 'weighted'])
+    parser.add_argument('--agg_detach_score', type=utils.str2bool, default=True)
+    parser.add_argument('--return_pruning_stats', type=utils.str2bool, default=False)
 
     return parser
 
@@ -210,7 +232,7 @@ def main(args):
     else:
         dataset_val, _ = build_dataset(is_train=False, args=args)
 
-    args.nb_classes = 1000
+
 
     num_tasks = utils.get_world_size()
     global_rank = utils.get_rank()
@@ -274,6 +296,19 @@ def main(args):
     print(args.model)
 
     SPARSE_RATIO = [args.base_rate, args.base_rate - 0.2, args.base_rate - 0.4]
+    dyvit_extra_kwargs = dict(
+        enable_task_aware_pruning=args.enable_task_aware_pruning,
+        base_keep_ratio=args.base_keep_ratio,
+        min_keep_ratio=args.min_keep_ratio,
+        max_keep_ratio=args.max_keep_ratio,
+        uncertainty_alpha=args.uncertainty_alpha,
+        difficulty_source=args.difficulty_source,
+        taskaware_mapping=args.taskaware_mapping,
+        enable_token_aggregation=args.enable_token_aggregation,
+        agg_mode=args.agg_mode,
+        agg_detach_score=args.agg_detach_score,
+        return_pruning_stats=args.return_pruning_stats,
+    )
     
     if args.model == 'convnext-t':
         model = AdaConvNeXt(sparse_ratio=SPARSE_RATIO, 
@@ -338,23 +373,27 @@ def main(args):
         KEEP_RATE = [SPARSE_RATIO[0], SPARSE_RATIO[0] ** 2, SPARSE_RATIO[0] ** 3]
         print('token_ratio =', KEEP_RATE, 'at layer', PRUNING_LOC)
         model = VisionTransformerDiffPruning(
-            patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True, 
-        pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE, distill=True
+            img_size=args.input_size, patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes, pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE,
+            distill=True, **dyvit_extra_kwargs
         )
         pretrained = torch.load('./pretrained/deit_small_patch16_224-cd65a155.pth', map_location='cpu')
         teacher_model = VisionTransformerTeacher(
-            patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True)
+            img_size=args.input_size, patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes)
     elif args.model == 'deit-b':
         PRUNING_LOC = [3, 6, 9]
         KEEP_RATE = [SPARSE_RATIO[0], SPARSE_RATIO[0] ** 2, SPARSE_RATIO[0] ** 3]
         print('token_ratio =', KEEP_RATE, 'at layer', PRUNING_LOC)
         model = VisionTransformerDiffPruning(
-            patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True, 
-        pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE, distill=True, drop_path_rate=args.drop_path
+            img_size=args.input_size, patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes, pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE,
+            distill=True, drop_path_rate=args.drop_path, **dyvit_extra_kwargs
         )
         pretrained = torch.load('./pretrained/deit_base_patch16_224-b5f2ef4d.pth', map_location='cpu')
         teacher_model = VisionTransformerTeacher(
-            patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True)
+            img_size=args.input_size, patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes)
     elif args.model == 'swin-t':
         model = AdaSwinTransformer(
             embed_dim=96,
@@ -405,8 +444,16 @@ def main(args):
             window_size=7)
     if 'convnext' in args.model or 'deit' in args.model or 'swin' in args.model:
         pretrained = pretrained['model']
-    utils.load_state_dict(model, pretrained)
-    utils.load_state_dict(teacher_model, pretrained)
+    model_pretrained = filter_mismatched_head_weights(pretrained, model)
+    teacher_pretrained = filter_mismatched_head_weights(pretrained, teacher_model)
+    utils.load_state_dict(model, model_pretrained)
+    utils.load_state_dict(teacher_model, teacher_pretrained)
+    if 'deit' in args.model and (
+        args.enable_task_aware_pruning or args.enable_token_aggregation or args.return_pruning_stats
+    ):
+        print('Compatible checkpoint loading is enabled for DynamicViT extensions.')
+        if args.difficulty_source == 'difficulty_head':
+            print('Missing difficulty_head weights from old checkpoints are expected and will be randomly initialized.')
     teacher_model.eval()
     teacher_model = teacher_model.to(device)
     print('success load teacher model weight')
@@ -422,13 +469,15 @@ def main(args):
         )
     elif 'deit' in args.model:
         criterion = DistillDiffPruningLoss_dynamic(
-            teacher_model, criterion, clf_weight=1.0, keep_ratio=KEEP_RATE, mse_token=True, ratio_weight=args.ratio_weight, distill_weight=0.5
+            teacher_model, criterion, clf_weight=1.0, keep_ratio=KEEP_RATE, mse_token=True,
+            ratio_weight=args.ratio_weight, distill_weight=0.5, dynamic=args.enable_task_aware_pruning
         )
 
     model.eval()
-    if utils.is_main_process():
-        flops = calc_flops(model, args.input_size)
-        print('FLOPs: {}'.format(flops))
+    # 跳过FLOPs计算，在CPU上可能存在兼容性问题
+    # if utils.is_main_process():
+    #     flops = calc_flops(model, args.input_size)
+    #     print('FLOPs: {}'.format(flops))
 
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6
     print('number of params:', n_parameters)

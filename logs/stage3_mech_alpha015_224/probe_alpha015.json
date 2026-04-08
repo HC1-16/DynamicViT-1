@@ -1,0 +1,129 @@
+{
+  "uncertainty_alpha": 0.15,
+  "input_size": 224,
+  "num_samples": 877,
+  "dynamic_keep_ratio": {
+    "mean": 0.8494501113891602,
+    "min": 0.8490814566612244,
+    "max": 0.8496803045272827
+  },
+  "stages": {
+    "3": {
+      "target_keep_ratio": {
+        "mean": 0.8494501113891602,
+        "min": 0.8490814566612244,
+        "max": 0.8496803045272827
+      },
+      "keep_token_count": {
+        "mean": 166.0,
+        "min": 166.0,
+        "max": 166.0,
+        "unique_values": [
+          166
+        ],
+        "num_unique_values": 1
+      },
+      "pruned_token_count": {
+        "mean": 30.0,
+        "min": 30.0,
+        "max": 30.0,
+        "unique_values": [
+          30
+        ],
+        "num_unique_values": 1
+      },
+      "actual_keep_ratio": {
+        "mean": 0.8469388484954834,
+        "min": 0.8469387888908386,
+        "max": 0.8469387888908386,
+        "unique_values": [
+          0.846939
+        ]
+      },
+      "batch_keep_count_patterns": [
+        [
+          166
+        ]
+      ],
+      "has_discrete_variation": false
+    },
+    "6": {
+      "target_keep_ratio": {
+        "mean": 0.6394502520561218,
+        "min": 0.6390814781188965,
+        "max": 0.6396803259849548
+      },
+      "keep_token_count": {
+        "mean": 125.0,
+        "min": 125.0,
+        "max": 125.0,
+        "unique_values": [
+          125
+        ],
+        "num_unique_values": 1
+      },
+      "pruned_token_count": {
+        "mean": 41.0,
+        "min": 41.0,
+        "max": 41.0,
+        "unique_values": [
+          41
+        ],
+        "num_unique_values": 1
+      },
+      "actual_keep_ratio": {
+        "mean": 0.6377551555633545,
+        "min": 0.6377550959587097,
+        "max": 0.6377550959587097,
+        "unique_values": [
+          0.637755
+        ]
+      },
+      "batch_keep_count_patterns": [
+        [
+          125
+        ]
+      ],
+      "has_discrete_variation": false
+    },
+    "9": {
+      "target_keep_ratio": {
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5
+      },
+      "keep_token_count": {
+        "mean": 98.0,
+        "min": 98.0,
+        "max": 98.0,
+        "unique_values": [
+          98
+        ],
+        "num_unique_values": 1
+      },
+      "pruned_token_count": {
+        "mean": 27.0,
+        "min": 27.0,
+        "max": 27.0,
+        "unique_values": [
+          27
+        ],
+        "num_unique_values": 1
+      },
+      "actual_keep_ratio": {
+        "mean": 0.5,
+        "min": 0.5,
+        "max": 0.5,
+        "unique_values": [
+          0.5
+        ]
+      },
+      "batch_keep_count_patterns": [
+        [
+          98
+        ]
+      ],
+      "has_discrete_variation": false
+    }
+  }
+}

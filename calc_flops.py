@@ -24,7 +24,7 @@ def rfft_flop_jit(inputs: List[Any], outputs: List[Any]) -> Number:
     flops = N * C * np.ceil(np.log2(N))
     return flops
 
-def calc_flops(model, img_size=224, show_details=False, ratios=None):
+def calc_flops(model, img_size=224, show_details=False, ratios=None, return_pruning_stats=False):
     with torch.no_grad():
         x = torch.randn(1, 3, img_size, img_size)
         model.default_ratio = ratios
@@ -38,6 +38,27 @@ def calc_flops(model, img_size=224, show_details=False, ratios=None):
         if show_details:
             print(fca1.by_module())
         print("#### GFLOPs: {} for ratio {}".format(flops1 / 1e9, ratios))
+        print("#### Note: this is a static trace FLOPs estimate, not true dynamic-length execution FLOPs.")
+
+        if return_pruning_stats:
+            output = model(x)
+            if isinstance(output, tuple) and isinstance(output[-1], dict):
+                pruning_stats = output[-1]
+                print("#### Token keep/prune stats below are analysis-only signals, not direct speed measurements.")
+                print("#### Dynamic keep ratio mean/min/max: {:.4f}/{:.4f}/{:.4f}".format(
+                    pruning_stats['dynamic_keep_ratio_mean'].item(),
+                    pruning_stats['dynamic_keep_ratio_min'].item(),
+                    pruning_stats['dynamic_keep_ratio_max'].item(),
+                ))
+                if pruning_stats['pruning_layers'].numel() > 0:
+                    for stage_idx, layer_id in enumerate(pruning_stats['pruning_layers'].tolist()):
+                        print("#### Layer {} tokens: orig {:.1f}, keep {:.1f}, prune {:.1f}".format(
+                            layer_id,
+                            pruning_stats['original_token_count'][:, stage_idx].float().mean().item(),
+                            pruning_stats['keep_token_count'][:, stage_idx].float().mean().item(),
+                            pruning_stats['pruned_token_count'][:, stage_idx].float().mean().item(),
+                        ))
+                print("#### Aggregation mode: {}".format(pruning_stats['aggregation_mode']))
     return flops1 / 1e9
 
 @torch.no_grad()

@@ -14,6 +14,39 @@ from timm.utils import accuracy, ModelEma
 
 import utils
 
+
+def _split_model_output(output):
+    logits = output
+    pruning_stats = None
+    if isinstance(output, tuple):
+        logits = output[0]
+        if isinstance(output[-1], dict):
+            pruning_stats = output[-1]
+    return logits, pruning_stats
+
+
+def _collect_pruning_metrics(pruning_stats):
+    metric_values = {}
+    if pruning_stats is None:
+        return metric_values
+
+    for key in ['dynamic_keep_ratio_mean', 'dynamic_keep_ratio_min', 'dynamic_keep_ratio_max']:
+        if key in pruning_stats:
+            metric_values[key] = pruning_stats[key]
+
+    pruning_layers = pruning_stats.get('pruning_layers', None)
+    if pruning_layers is None or pruning_layers.numel() == 0:
+        return metric_values
+
+    for stage_idx, layer_id in enumerate(pruning_layers.tolist()):
+        metric_values[f'layer_{layer_id}_orig_tokens'] = pruning_stats['original_token_count'][:, stage_idx].float().mean()
+        metric_values[f'layer_{layer_id}_keep_tokens'] = pruning_stats['keep_token_count'][:, stage_idx].float().mean()
+        metric_values[f'layer_{layer_id}_pruned_tokens'] = pruning_stats['pruned_token_count'][:, stage_idx].float().mean()
+        metric_values[f'layer_{layer_id}_actual_keep_ratio'] = pruning_stats['actual_keep_ratio'][:, stage_idx].float().mean()
+        metric_values[f'layer_{layer_id}_agg_generated'] = pruning_stats['agg_token_generated'][:, stage_idx].float().mean()
+    return metric_values
+
+
 def train_one_epoch(model: torch.nn.Module, criterion,
                     data_loader: Iterable, optimizer: torch.optim.Optimizer,
                     device: torch.device, epoch: int, loss_scaler, max_norm: float = 0,
@@ -58,6 +91,7 @@ def train_one_epoch(model: torch.nn.Module, criterion,
         else: # full precision
             output = model(samples)
             loss, loss_part = criterion(samples, output, targets)
+        logits, pruning_stats = _split_model_output(output)
 
         loss_value = loss.item()
 
@@ -85,14 +119,16 @@ def train_one_epoch(model: torch.nn.Module, criterion,
                 if model_ema is not None:
                     model_ema.update(model)
 
-        torch.cuda.synchronize()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
 
         if mixup_fn is None:
-            class_acc = (output.max(-1)[-1] == targets).float().mean()
+            class_acc = (logits.max(-1)[-1] == targets).float().mean()
         else:
             class_acc = None
         metric_logger.update(loss=loss_value)
         metric_logger.update(class_acc=class_acc)
+        metric_logger.update(**_collect_pruning_metrics(pruning_stats))
         min_lr = 10.
         max_lr = 0.
         for group in optimizer.param_groups:
@@ -121,6 +157,9 @@ def train_one_epoch(model: torch.nn.Module, criterion,
             log_writer.update(lr=max_lr, head="opt")
             log_writer.update(min_lr=min_lr, head="opt")
             log_writer.update(weight_decay=weight_decay_value, head="opt")
+            pruning_log_values = _collect_pruning_metrics(pruning_stats)
+            if pruning_log_values:
+                log_writer.update(head="pruning", **pruning_log_values)
             if use_amp:
                 log_writer.update(grad_norm=grad_norm, head="opt")
             log_writer.set_step()
@@ -153,17 +192,20 @@ def evaluate(data_loader, model, device, use_amp=False):
         if use_amp:
             with torch.cuda.amp.autocast():
                 output = model(images)
-                loss = criterion(output, target)
+                logits, pruning_stats = _split_model_output(output)
+                loss = criterion(logits, target)
         else:
             output = model(images)
-            loss = criterion(output, target)
+            logits, pruning_stats = _split_model_output(output)
+            loss = criterion(logits, target)
 
-        acc1, acc5 = accuracy(output, target, topk=(1, 5))
+        acc1, acc5 = accuracy(logits, target, topk=(1, 5))
 
         batch_size = images.shape[0]
         metric_logger.update(loss=loss.item())
         metric_logger.meters['acc1'].update(acc1.item(), n=batch_size)
         metric_logger.meters['acc5'].update(acc5.item(), n=batch_size)
+        metric_logger.update(**_collect_pruning_metrics(pruning_stats))
     # gather the stats from all processes
     metric_logger.synchronize_between_processes()
     print('* Acc@1 {top1.global_avg:.3f} Acc@5 {top5.global_avg:.3f} loss {losses.global_avg:.3f}'

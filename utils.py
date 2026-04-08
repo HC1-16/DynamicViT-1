@@ -18,7 +18,9 @@ from pathlib import Path
 
 import torch
 import torch.distributed as dist
-from torch._six import inf
+
+# Fix for torch._six removal in newer PyTorch versions
+inf = float('inf')
 
 from tensorboardX import SummaryWriter
 

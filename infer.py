@@ -30,6 +30,17 @@ from models.dyconvnext import AdaConvNeXt
 from models.dyswin import AdaSwinTransformer
 import utils
 
+
+def split_model_output(output):
+    logits = output
+    pruning_stats = None
+    if isinstance(output, tuple):
+        logits = output[0]
+        if isinstance(output[-1], dict):
+            pruning_stats = output[-1]
+    return logits, pruning_stats
+
+
 def get_args_parser():
     parser = argparse.ArgumentParser('DeiT training and evaluation script', add_help=False)
     parser.add_argument('--batch_size', default=128, type=int)
@@ -37,6 +48,7 @@ def get_args_parser():
     parser.add_argument('--input_size', default=224, type=int, help='images input size')
     parser.add_argument('--data_path', default='/datasets01/imagenet_full_size/061417/', type=str,
                         help='dataset path')
+    parser.add_argument('--nb_classes', default=1000, type=int)
     parser.add_argument('--data_set', default='IMNET', choices=['CIFAR', 'IMNET', 'INAT', 'INAT19'],
                         type=str, help='Image Net dataset path')
     parser.add_argument('--imagenet_default_mean_and_std', type=utils.str2bool, default=True)
@@ -50,6 +62,19 @@ def get_args_parser():
                         help='')
     parser.set_defaults(pin_mem=True)
     parser.add_argument('--base_rate', type=float, default=0.7)
+    parser.add_argument('--drop_path', type=float, default=0.0)
+    parser.add_argument('--enable_task_aware_pruning', type=utils.str2bool, default=False)
+    parser.add_argument('--base_keep_ratio', type=float, default=None)
+    parser.add_argument('--min_keep_ratio', type=float, default=0.5)
+    parser.add_argument('--max_keep_ratio', type=float, default=0.9)
+    parser.add_argument('--uncertainty_alpha', type=float, default=0.1)
+    parser.add_argument('--difficulty_source', type=str, default='entropy',
+                        choices=['entropy', 'maxprob', 'difficulty_head'])
+    parser.add_argument('--taskaware_mapping', type=str, default='raw', choices=['raw', 'zscore'])
+    parser.add_argument('--enable_token_aggregation', type=utils.str2bool, default=False)
+    parser.add_argument('--agg_mode', type=str, default='none', choices=['none', 'mean', 'weighted'])
+    parser.add_argument('--agg_detach_score', type=utils.str2bool, default=True)
+    parser.add_argument('--return_pruning_stats', type=utils.str2bool, default=False)
 
     return parser
 
@@ -70,6 +95,19 @@ def main(args):
     base_rate = args.base_rate
     KEEP_RATE1 = [base_rate, base_rate ** 2, base_rate ** 3]
     KEEP_RATE2 = [base_rate, base_rate - 0.2, base_rate - 0.4]
+    dyvit_extra_kwargs = dict(
+        enable_task_aware_pruning=args.enable_task_aware_pruning,
+        base_keep_ratio=args.base_keep_ratio,
+        min_keep_ratio=args.min_keep_ratio,
+        max_keep_ratio=args.max_keep_ratio,
+        uncertainty_alpha=args.uncertainty_alpha,
+        difficulty_source=args.difficulty_source,
+        taskaware_mapping=args.taskaware_mapping,
+        enable_token_aggregation=args.enable_token_aggregation,
+        agg_mode=args.agg_mode,
+        agg_detach_score=args.agg_detach_score,
+        return_pruning_stats=args.return_pruning_stats,
+    )
 
     print(f"Creating model: {args.model}")
 
@@ -77,22 +115,25 @@ def main(args):
         PRUNING_LOC = [3,6,9] 
         print('token_ratio =', KEEP_RATE1, 'at layer', PRUNING_LOC)
         model = VisionTransformerDiffPruning(
-            patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True, 
-            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1
+            img_size=args.input_size, patch_size=16, embed_dim=384, depth=12, num_heads=6, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes,
+            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1, **dyvit_extra_kwargs
             )
     elif args.model == 'deit-256':
         PRUNING_LOC = [3,6,9] 
         print('token_ratio =', KEEP_RATE1, 'at layer', PRUNING_LOC)
         model = VisionTransformerDiffPruning(
-            patch_size=16, embed_dim=256, depth=12, num_heads=4, mlp_ratio=4, qkv_bias=True, 
-            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1
+            img_size=args.input_size, patch_size=16, embed_dim=256, depth=12, num_heads=4, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes,
+            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1, **dyvit_extra_kwargs
             )
     elif args.model == 'deit-b':
         PRUNING_LOC = [3,6,9] 
         print('token_ratio =', KEEP_RATE1, 'at layer', PRUNING_LOC)
         model = VisionTransformerDiffPruning(
-            patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True, 
-            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1
+            img_size=args.input_size, patch_size=16, embed_dim=768, depth=12, num_heads=12, mlp_ratio=4, qkv_bias=True,
+            num_classes=args.nb_classes,
+            pruning_loc=PRUNING_LOC, token_ratio=KEEP_RATE1, **dyvit_extra_kwargs
             )
     elif args.model == 'lvvit-s':
         PRUNING_LOC = [4,8,12] 
@@ -170,7 +211,13 @@ def main(args):
 
     model_path = args.model_path
     checkpoint = torch.load(model_path, map_location="cpu")
-    model.load_state_dict(checkpoint["model"])
+    utils.load_state_dict(model, checkpoint["model"])
+    if 'deit' in args.model and (
+        args.enable_task_aware_pruning or args.enable_token_aggregation or args.return_pruning_stats
+    ):
+        print('Compatible checkpoint loading is enabled for DynamicViT extensions.')
+        if args.difficulty_source == 'difficulty_head':
+            print('If difficulty_head keys are reported missing above, the checkpoint is still usable.')
 
     print('## model has been successfully loaded')
 
@@ -258,13 +305,31 @@ def validate(val_loader, model, criterion):
 
             # compute output
             output = model(images)
-            loss = criterion(output, target)
+            logits, pruning_stats = split_model_output(output)
+            loss = criterion(logits, target)
 
             # measure accuracy and record loss
-            acc1, acc5 = accuracy(output, target, topk=(1, 5))
+            acc1, acc5 = accuracy(logits, target, topk=(1, 5))
             losses.update(loss.item(), images.size(0))
             top1.update(acc1[0], images.size(0))
             top5.update(acc5[0], images.size(0))
+
+            if pruning_stats is not None and i % 20 == 0:
+                print('dynamic_keep_ratio(mean/min/max)=%.4f/%.4f/%.4f agg_mode=%s' % (
+                    pruning_stats['dynamic_keep_ratio_mean'].item(),
+                    pruning_stats['dynamic_keep_ratio_min'].item(),
+                    pruning_stats['dynamic_keep_ratio_max'].item(),
+                    pruning_stats['aggregation_mode'],
+                ))
+                if pruning_stats['pruning_layers'].numel() > 0:
+                    for stage_idx, layer_id in enumerate(pruning_stats['pruning_layers'].tolist()):
+                        print('layer %d tokens: orig=%.1f keep=%.1f prune=%.1f agg=%.3f' % (
+                            layer_id,
+                            pruning_stats['original_token_count'][:, stage_idx].float().mean().item(),
+                            pruning_stats['keep_token_count'][:, stage_idx].float().mean().item(),
+                            pruning_stats['pruned_token_count'][:, stage_idx].float().mean().item(),
+                            pruning_stats['agg_token_generated'][:, stage_idx].float().mean().item(),
+                        ))
 
             # measure elapsed time
             batch_time.update(time.time() - end)

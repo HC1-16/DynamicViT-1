@@ -4,6 +4,15 @@ Implements the knowledge distillation loss
 import torch
 from torch.nn import functional as F
 
+
+def _unpack_distill_outputs(outputs):
+    pruning_stats = None
+    if len(outputs) == 5:
+        pred, token_pred, mask, out_pred_score, pruning_stats = outputs
+    else:
+        pred, token_pred, mask, out_pred_score = outputs
+    return pred, token_pred, mask, out_pred_score, pruning_stats
+
 class ConvNextDistillDiffPruningLoss(torch.nn.Module):
     """
     This module wraps a standard criterion and adds an extra knowledge distillation loss by
@@ -80,6 +89,8 @@ class ConvNextDistillDiffPruningLoss(torch.nn.Module):
             loss_part.append(pred_loss)
             loss_part.append(cls_kl_loss)
             loss_part.append(token_kl_loss)
+            loss_part.append(token_kl_loss.new_zeros(1)[0])
+            loss_part.append(token_kl_loss.new_zeros(1)[0])
             if self.count == 100:
                 print('loss info: cls_loss=%.4f, ratio_loss=%.4f, cls_kl=%.4f, token_kl=%.4f, layer_mse=%.4f, feat_kl=%.4f' % (self.cls_loss / 100, self.ratio_loss / 100, self.cls_distill_loss/ 100, self.token_distill_loss/ 100, self.layer_mse_loss / 100, self.feat_distill_loss / 100))
                 self.count = 0
@@ -131,17 +142,25 @@ class DistillDiffPruningLoss_dynamic(torch.nn.Module):
             labels: the labels for the base criterion
         """
 
-        pred, token_pred, mask, out_pred_score = outputs
+        pred, token_pred, mask, out_pred_score, pruning_stats = _unpack_distill_outputs(outputs)
 
         pred_loss = 0.0
 
         ratio = self.keep_ratio
+        dynamic_ratio = None
+        if pruning_stats is not None and 'target_keep_ratio' in pruning_stats:
+            dynamic_ratio = pruning_stats['target_keep_ratio']
         for i, score in enumerate(out_pred_score):
-            if self.dynamic:
+            if dynamic_ratio is not None:
+                pos_ratio = score.mean(1)
+                target_ratio = dynamic_ratio[:, i]
+            elif self.dynamic:
                 pos_ratio = score.mean()
+                target_ratio = ratio[i]
             else:
                 pos_ratio = score.mean(1)
-            pred_loss = pred_loss + ((pos_ratio - ratio[i]) ** 2).mean()
+                target_ratio = ratio[i]
+            pred_loss = pred_loss + ((pos_ratio - target_ratio) ** 2).mean()
 
         cls_loss = self.base_criterion(pred, labels)
 
@@ -193,6 +212,8 @@ class DistillDiffPruningLoss_dynamic(torch.nn.Module):
             loss_part.append(pred_loss)
             loss_part.append(cls_kl_loss)
             loss_part.append(token_kl_loss)
+            loss_part.append(token_kl_loss.new_zeros(1)[0])
+            loss_part.append(token_kl_loss.new_zeros(1)[0])
             self.count += 1
             if self.count == 100:
                 print('loss info: cls_loss=%.4f, ratio_loss=%.4f, cls_kl=%.4f, token_kl=%.4f' % (self.cls_loss / 100, self.ratio_loss / 100, self.cls_distill_loss/ 100, self.token_distill_loss/ 100))
